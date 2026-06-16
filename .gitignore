@@ -1,0 +1,20 @@
+# Compiled command binaries (the `demo` executable, however it's built)
+/demo
+/cmd/demo/demo
+*.exe
+*.test
+*.out
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Coverage / profiling artifacts
+*.prof
+coverage.txt
+coverage.out
+
+# Editor / OS cruft
+.DS_Store
+.idea/
+.vscode/
