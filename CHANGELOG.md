@@ -4,6 +4,15 @@ All notable changes to sasso-go are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-06-16
+
+### Added
+
+- `UseCompilationCache(dir)` — persist wazero's compiled module to an on-disk
+  cache so the optimizing compiler's one-time ~1s module compilation is paid
+  only once, ever. Measured: first run ~920ms (populates the cache), every
+  subsequent process start ~20–30ms. Bundled core unchanged (0.6.1).
+
 ## [0.1.0] - 2026-06-15
 
 Initial release.

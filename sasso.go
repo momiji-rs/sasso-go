@@ -54,7 +54,7 @@ import (
 )
 
 // version is the sasso-go module version.
-const version = "0.1.0"
+const version = "0.1.1"
 
 // CompilerVersion is the version of the bundled sasso core (the wasm module).
 // The wasm module does not export a version string, so this is tracked here and
@@ -136,6 +136,12 @@ var (
 	// CLIs doing only a handful of compiles. Guarded by mu for the
 	// before-first-compile race.
 	useInterpreter bool
+
+	// compilationCacheDir, when non-empty, persists wazero's compiled module to
+	// disk so the ~1s one-time module compilation is paid only once, ever:
+	// subsequent process starts read the cached machine code (~20ms). Set before
+	// the first Compile; guarded by mu for the before-first-compile race.
+	compilationCacheDir string
 )
 
 // UseInterpreter selects wazero's interpreter engine instead of its default
@@ -154,6 +160,24 @@ func UseInterpreter(b bool) {
 	mu.Unlock()
 }
 
+// UseCompilationCache persists wazero's compiled wasm module to an on-disk cache
+// in dir, so the optimizing compiler's one-time module compilation (~1s, see
+// [UseInterpreter]) is paid only ONCE, ever — across process restarts. The first
+// run with a given dir populates the cache; every subsequent start reads the
+// cached machine code and is ready in roughly 20ms. The cache is keyed by the
+// wazero version and the module's content, so stale entries are ignored
+// automatically and the dir is safe to share across sasso-go versions.
+//
+// Call it once before the first Compile (the engine is built once); calling it
+// afterward has no effect. An empty dir disables the cache (the default). A dir
+// that can't be created surfaces as an error from the first Compile. A good
+// choice is a subdirectory of [os.UserCacheDir].
+func UseCompilationCache(dir string) {
+	mu.Lock()
+	compilationCacheDir = dir
+	mu.Unlock()
+}
+
 // loadEngine instantiates the wasm module exactly once.
 func loadEngine() (*engine, error) {
 	engOnce.Do(func() {
@@ -161,14 +185,24 @@ func loadEngine() (*engine, error) {
 
 		mu.Lock()
 		interp := useInterpreter
+		cacheDir := compilationCacheDir
 		mu.Unlock()
 
-		var r wazero.Runtime
+		var cfg wazero.RuntimeConfig
 		if interp {
-			r = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+			cfg = wazero.NewRuntimeConfigInterpreter()
 		} else {
-			r = wazero.NewRuntime(ctx)
+			cfg = wazero.NewRuntimeConfig()
 		}
+		if cacheDir != "" {
+			cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
+			if err != nil {
+				engErr = fmt.Errorf("sasso: compilation cache dir %q: %w", cacheDir, err)
+				return
+			}
+			cfg = cfg.WithCompilationCache(cache)
+		}
+		r := wazero.NewRuntimeWithConfig(ctx, cfg)
 
 		compiled, err := r.CompileModule(ctx, wasmBinary)
 		if err != nil {

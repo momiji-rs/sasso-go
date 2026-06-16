@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -147,6 +150,39 @@ func TestVersions(t *testing.T) {
 	}
 	if CompilerVersion == "" {
 		t.Fatal("CompilerVersion is empty")
+	}
+}
+
+// TestCompilationCache verifies that UseCompilationCache wires wazero's on-disk
+// compilation cache: a child process (fresh package state, so loadEngine runs
+// with the cache configured) compiles once, and we assert the cache directory
+// was populated. A subprocess is required because the engine is a process-global
+// initialized exactly once — setting the cache after another test has already
+// triggered loadEngine would be a no-op.
+func TestCompilationCache(t *testing.T) {
+	if dir := os.Getenv("SASSO_TEST_CACHE_DIR"); dir != "" {
+		// Child: configure the cache, compile once to populate it, exit.
+		UseCompilationCache(dir)
+		if _, err := Compile(".a { .b { color: #336699 } }"); err != nil {
+			fmt.Fprintln(os.Stderr, "child compile failed:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCompilationCache$")
+	cmd.Env = append(os.Environ(), "SASSO_TEST_CACHE_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child process failed: %v\n%s", err, out)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("compilation cache dir %s is empty — UseCompilationCache did not persist the module", dir)
 	}
 }
 

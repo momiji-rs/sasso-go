@@ -85,23 +85,34 @@ string works.
 
 ### Startup cost
 
-wazero compiles the embedded wasm to machine code on first use. That one-time
-cost is roughly **a second** on first `Compile`, after which each compile takes
-tens of microseconds. The runtime is initialized lazily and kept alive for the
-life of the process, so you pay it once.
+wazero's optimizing compiler translates the embedded ~2 MB wasm to machine code
+on first use — a one-time cost of roughly **a second** on the first `Compile`,
+after which each compile takes tens of microseconds. The runtime is initialized
+lazily and kept alive for the life of the process, so you pay it once per
+process.
 
-For short-lived processes (a CLI that compiles only a handful of files) you can
-opt into wazero's **interpreter** instead, which starts about ten times faster
-at the cost of slower per-compile throughput:
+**To avoid paying it even once per process, cache the compiled module on disk**
+with `UseCompilationCache` — the first run ever populates the cache (~1 s); every
+later process start reads the cached machine code and is ready in ~20–30 ms:
+
+```go
+cacheDir, _ := os.UserCacheDir()
+sasso.UseCompilationCache(filepath.Join(cacheDir, "sasso-go")) // before the first Compile
+```
+
+Alternatively, for short-lived one-shot processes, opt into wazero's
+**interpreter** (no machine-code compilation), which starts ~10× faster at the
+cost of slower per-compile throughput:
 
 ```go
 sasso.UseInterpreter(true) // call once, before the first Compile
 ```
 
-| Engine                       | Cold start | Warm per-compile |
-| ---------------------------- | ---------- | ---------------- |
-| Optimizing compiler (default)| ~1 s       | ~tens of µs      |
-| Interpreter (`UseInterpreter`)| ~80 ms    | ~ms              |
+| Engine                                | Cold start | Warm per-compile |
+| ------------------------------------- | ---------- | ---------------- |
+| Optimizing compiler (default)         | ~1 s       | ~tens of µs      |
+| Optimizing compiler + `UseCompilationCache` | ~20 ms (after first run) | ~tens of µs |
+| Interpreter (`UseInterpreter`)        | ~80 ms     | ~ms              |
 
 (Numbers are order-of-magnitude on an Apple M2 Max; your mileage varies.)
 
