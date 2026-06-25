@@ -47,6 +47,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
@@ -54,12 +55,12 @@ import (
 )
 
 // version is the sasso-go module version.
-const version = "0.1.1"
+const version = "0.1.2"
 
 // CompilerVersion is the version of the bundled sasso core (the wasm module).
 // The wasm module does not export a version string, so this is tracked here and
 // updated whenever the embedded sasso.wasm is refreshed.
-const CompilerVersion = "0.6.1"
+const CompilerVersion = "0.6.3"
 
 // Version returns the sasso-go package version. sasso-go's version floats
 // independently of the bundled compiler; see CompilerVersion for the core it
@@ -114,10 +115,9 @@ type engine struct {
 	runtime wazero.Runtime
 	mod     api.Module
 
-	alloc      api.Function
-	free       api.Function
-	compile    api.Function
-	compileMap api.Function
+	alloc    api.Function
+	free     api.Function
+	compile2 api.Function
 }
 
 var (
@@ -204,6 +204,15 @@ func loadEngine() (*engine, error) {
 		}
 		r := wazero.NewRuntimeWithConfig(ctx, cfg)
 
+		// The module imports four host callbacks under the "sasso_host" module
+		// (see registerHostModule); they must be satisfied before instantiation
+		// even though this binding only ever triggers host_warn.
+		if err := registerHostModule(ctx, r); err != nil {
+			engErr = err
+			_ = r.Close(ctx)
+			return
+		}
+
 		compiled, err := r.CompileModule(ctx, wasmBinary)
 		if err != nil {
 			engErr = fmt.Errorf("sasso: compile wasm module: %w", err)
@@ -211,8 +220,7 @@ func loadEngine() (*engine, error) {
 			return
 		}
 
-		// A cdylib has no _start; pass no start functions and an empty import
-		// set (the module imports nothing).
+		// A cdylib has no _start; pass no start functions.
 		mod, err := r.InstantiateModule(ctx, compiled,
 			wazero.NewModuleConfig().WithStartFunctions())
 		if err != nil {
@@ -222,14 +230,13 @@ func loadEngine() (*engine, error) {
 		}
 
 		e := &engine{
-			runtime:    r,
-			mod:        mod,
-			alloc:      mod.ExportedFunction("sasso_alloc"),
-			free:       mod.ExportedFunction("sasso_free"),
-			compile:    mod.ExportedFunction("sasso_compile"),
-			compileMap: mod.ExportedFunction("sasso_compile_map"),
+			runtime:  r,
+			mod:      mod,
+			alloc:    mod.ExportedFunction("sasso_alloc"),
+			free:     mod.ExportedFunction("sasso_free"),
+			compile2: mod.ExportedFunction("sasso_compile2"),
 		}
-		if e.alloc == nil || e.free == nil || e.compile == nil || e.compileMap == nil {
+		if e.alloc == nil || e.free == nil || e.compile2 == nil {
 			engErr = fmt.Errorf("sasso: wasm module is missing required exports")
 			_ = r.Close(ctx)
 			return
@@ -237,6 +244,72 @@ func loadEngine() (*engine, error) {
 		eng = e
 	})
 	return eng, engErr
+}
+
+// registerHostModule installs the "sasso_host" import module the wasm requires.
+// The compiler always installs a warning handler (so host_warn fires for
+// @warn/@debug/deprecation diagnostics even on a plain compile), but this
+// binding disables the importer and registers no custom functions, so
+// host_canonicalize/host_load/host_call_function are never reached. They are
+// inert stubs that exist only to satisfy the imports at instantiation time,
+// returning the "not handled" sentinel (0).
+func registerHostModule(ctx context.Context, r wazero.Runtime) error {
+	_, err := r.NewHostModuleBuilder("sasso_host").
+		NewFunctionBuilder().WithFunc(hostWarn).Export("host_warn").
+		NewFunctionBuilder().WithFunc(
+		func(_ context.Context, _ api.Module, _, _, _, _, _ uint32) uint32 { return 0 },
+	).Export("host_call_function").
+		NewFunctionBuilder().WithFunc(
+		func(_ context.Context, _ api.Module, _, _, _, _, _, _, _ uint32) uint32 { return 0 },
+	).Export("host_canonicalize").
+		NewFunctionBuilder().WithFunc(
+		func(_ context.Context, _ api.Module, _, _, _, _ uint32) uint32 { return 0 },
+	).Export("host_load").
+		Instantiate(ctx)
+	if err != nil {
+		return fmt.Errorf("sasso: register host module: %w", err)
+	}
+	return nil
+}
+
+// hostWarn receives @warn/@debug/deprecation diagnostics from the compiler and
+// surfaces the pre-formatted message on stderr, matching dart-sass's default.
+// The wire format (see make_host_warn in the wasm crate) is a fixed header
+// [kind u8][deprecation u8][line u32 LE] followed by four length-prefixed UTF-8
+// strings: id, url, message, formatted. Parsing is fully bounds-checked so a
+// malformed buffer is ignored rather than aborting an otherwise-good compile.
+func hostWarn(_ context.Context, m api.Module, bufPtr, bufLen uint32) {
+	buf, ok := m.Memory().Read(bufPtr, bufLen)
+	if !ok {
+		return
+	}
+	if formatted, ok := warnFormatted(buf); ok && formatted != "" {
+		fmt.Fprintln(os.Stderr, formatted)
+	}
+}
+
+// warnFormatted extracts the last length-prefixed string (the "formatted"
+// message) from a host_warn buffer, or ok=false on any truncation.
+func warnFormatted(buf []byte) (string, bool) {
+	// Fixed header: kind(1) + deprecation(1) + line(4) = 6 bytes.
+	off := 6
+	if len(buf) < off {
+		return "", false
+	}
+	var last string
+	for i := 0; i < 4; i++ { // id, url, message, formatted
+		if off+4 > len(buf) {
+			return "", false
+		}
+		n := binary.LittleEndian.Uint32(buf[off : off+4])
+		off += 4
+		if uint64(off)+uint64(n) > uint64(len(buf)) {
+			return "", false
+		}
+		last = string(buf[off : off+int(n)])
+		off += int(n)
+	}
+	return last, true
 }
 
 // allocOne calls sasso_alloc and returns the pointer.
@@ -305,8 +378,15 @@ func Compile(scss string, opts ...Option) (string, error) {
 	}
 	defer e.freeOne(ctx, scratch, 8)
 
-	res, err := e.compile.Call(ctx,
-		uint64(inPtr), uint64(inLen), compressedFlag(o),
+	res, err := e.compile2.Call(ctx,
+		uint64(inPtr), uint64(inLen),
+		compressedFlag(o), // compressed
+		0,                 // syntax: 0 = SCSS
+		0,                 // use_importer: 0 = disabled (freestanding, no file imports)
+		0, 0,              // url_ptr, url_len: none
+		0, // want_map: 0
+		0, // include_sources: 0
+		1, // charset: 1 = dart-sass default (emit @charset/BOM for non-ASCII)
 		uint64(scratch), uint64(scratch+4))
 	if err != nil {
 		return "", fmt.Errorf("sasso: compile call: %w", err)
@@ -374,12 +454,18 @@ func CompileWithSourceMap(scss string, opts ...Option) (Result, error) {
 	}
 	defer e.freeOne(ctx, scratch, 8)
 
-	const includeSources uint64 = 1
-	res, err := e.compileMap.Call(ctx,
-		uint64(inPtr), uint64(inLen), compressedFlag(o), includeSources,
+	res, err := e.compile2.Call(ctx,
+		uint64(inPtr), uint64(inLen),
+		compressedFlag(o), // compressed
+		0,                 // syntax: 0 = SCSS
+		0,                 // use_importer: 0 = disabled
+		0, 0,              // url_ptr, url_len: none
+		1, // want_map: 1 (framed result: [cssLen u32][css][map])
+		1, // include_sources: 1 (embed sourcesContent)
+		1, // charset: dart-sass default
 		uint64(scratch), uint64(scratch+4))
 	if err != nil {
-		return Result{}, fmt.Errorf("sasso: compile_map call: %w", err)
+		return Result{}, fmt.Errorf("sasso: compile (source map) call: %w", err)
 	}
 	outPtr := uint32(res[0])
 

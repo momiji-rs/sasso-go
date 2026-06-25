@@ -23,7 +23,7 @@ func TestCompile(t *testing.T) {
 		{
 			name: "nested expanded",
 			scss: ".a { .b { color: #336699 } }",
-			want: ".a .b {\n  color: #336699;\n}\n",
+			want: ".a .b {\n  color: #336699;\n}",
 		},
 		{
 			name: "compressed shortens hex",
@@ -35,12 +35,12 @@ func TestCompile(t *testing.T) {
 			name: "expanded explicit style",
 			scss: ".a{color:#336699}",
 			opts: []Option{WithStyle(Expanded)},
-			want: ".a {\n  color: #336699;\n}\n",
+			want: ".a {\n  color: #336699;\n}",
 		},
 		{
 			name: "variables and math",
 			scss: "$w: 10px; .x { width: $w * 2; }",
-			want: ".x {\n  width: 20px;\n}\n",
+			want: ".x {\n  width: 20px;\n}",
 		},
 		{
 			name: "empty input",
@@ -85,6 +85,27 @@ func TestCompile(t *testing.T) {
 	}
 }
 
+// TestNoTrailingNewline guards the dart-sass library-API parity: the wasm
+// binding compiles in-process, so — like dart-sass's compileString().css and
+// unlike the `sass` CLI — its output is NOT terminated with a newline, for both
+// expanded and compressed styles. (Bundled core >= 0.6.3 fixed this.)
+func TestNoTrailingNewline(t *testing.T) {
+	expanded, err := Compile(".a { color: red }")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := ".a {\n  color: red;\n}"; expanded != want {
+		t.Fatalf("expanded = %q, want %q (no trailing newline)", expanded, want)
+	}
+	compressed, err := Compile(".a { color: red }", WithStyle(Compressed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := ".a{color:red}"; compressed != want {
+		t.Fatalf("compressed = %q, want %q (no trailing newline)", compressed, want)
+	}
+}
+
 func TestErrorIsError(t *testing.T) {
 	_, err := Compile("a { color: ")
 	if err == nil {
@@ -104,7 +125,7 @@ func TestCompileWithSourceMap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := ".a {\n  color: red;\n}\n"
+	want := ".a {\n  color: red;\n}"
 	if r.CSS != want {
 		t.Fatalf("CSS = %q, want %q", r.CSS, want)
 	}
@@ -200,7 +221,7 @@ func TestConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	want := ".a .b {\n  color: #336699;\n}\n"
+	want := ".a .b {\n  color: #336699;\n}"
 	for i := 0; i < n; i++ {
 		if errs[i] != nil {
 			t.Fatalf("goroutine %d: %v", i, errs[i])

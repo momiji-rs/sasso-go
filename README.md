@@ -124,7 +124,7 @@ A single shared wasm instance backs the package and is guarded by a mutex.
 ## Versioning
 
 `sasso-go` has its own version, which floats independently and pins a specific
-sasso core (the embedded wasm). This release bundles **sasso core 0.6.1**
+sasso core (the embedded wasm). This release bundles **sasso core 0.6.3**
 (`sasso.CompilerVersion`); the package version is reported by `sasso.Version()`.
 
 ## License

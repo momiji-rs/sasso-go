@@ -4,6 +4,30 @@ All notable changes to sasso-go are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-06-25
+
+Refreshes the embedded wasm to **sasso core 0.6.3** (was 0.6.1), adopting the
+core's byte-for-byte dart-sass trailing-newline parity, and updates the binding
+to the core's current wasm ABI.
+
+### Fixed
+
+- `Compile` / `CompileWithSourceMap` no longer return a trailing newline. The
+  wasm binding compiles in-process, so — like dart-sass's `compileString().css`
+  and unlike the `sass` CLI — the output is not terminated with `\n`, for both
+  expanded and compressed styles. If you wrote the result straight to a `.css`
+  file and relied on the newline, append it yourself: `css + "\n"`.
+
+### Changed
+
+- Refresh the embedded `sasso.wasm` to the **sasso core 0.6.3** speed build and
+  bump `CompilerVersion` to `0.6.3`.
+- Adapt the wazero FFI to the core's current wasm ABI: a single `sasso_compile2`
+  entry point (was separate `sasso_compile` / `sasso_compile_map`) and a small
+  `sasso_host` import module for the compiler's host callbacks. `@warn`/`@debug`/
+  deprecation diagnostics are now surfaced on stderr (matching dart-sass);
+  importer and custom-function callbacks remain out of scope for the wasm binding.
+
 ## [0.1.1] - 2026-06-16
 
 ### Added
