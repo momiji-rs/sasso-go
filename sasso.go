@@ -55,12 +55,12 @@ import (
 )
 
 // version is the sasso-go module version.
-const version = "0.1.2"
+const version = "0.2.0"
 
 // CompilerVersion is the version of the bundled sasso core (the wasm module).
 // The wasm module does not export a version string, so this is tracked here and
 // updated whenever the embedded sasso.wasm is refreshed.
-const CompilerVersion = "0.6.3"
+const CompilerVersion = "0.23.2"
 
 // Version returns the sasso-go package version. sasso-go's version floats
 // independently of the bundled compiler; see CompilerVersion for the core it
@@ -337,6 +337,26 @@ func compressedFlag(o options) uint64 {
 	return 0
 }
 
+// callCompile keeps both paths in sync with the sasso_compile2 ABI.
+// Source maps always include the original source in this binding.
+func (e *engine) callCompile(ctx context.Context, ptr, length, scratch uint32, o options, sourceMap bool) ([]uint64, error) {
+	var wantMap uint64
+	if sourceMap {
+		wantMap = 1
+	}
+	return e.compile2.Call(ctx,
+		uint64(ptr), uint64(length),
+		compressedFlag(o),
+		0,    // syntax: SCSS
+		0,    // use_importer
+		0, 0, // url_ptr, url_len
+		wantMap, wantMap, // want_map, include_sources
+		1, // charset
+		0, // quiet_deps
+		1, // unicode diagnostics
+		uint64(scratch), uint64(scratch+4))
+}
+
 // Compile compiles an SCSS source string and returns the resulting CSS.
 //
 // On a Sass error the returned error is an *Error carrying the compiler's
@@ -378,16 +398,7 @@ func Compile(scss string, opts ...Option) (string, error) {
 	}
 	defer e.freeOne(ctx, scratch, 8)
 
-	res, err := e.compile2.Call(ctx,
-		uint64(inPtr), uint64(inLen),
-		compressedFlag(o), // compressed
-		0,                 // syntax: 0 = SCSS
-		0,                 // use_importer: 0 = disabled (freestanding, no file imports)
-		0, 0,              // url_ptr, url_len: none
-		0, // want_map: 0
-		0, // include_sources: 0
-		1, // charset: 1 = dart-sass default (emit @charset/BOM for non-ASCII)
-		uint64(scratch), uint64(scratch+4))
+	res, err := e.callCompile(ctx, inPtr, inLen, scratch, o, false)
 	if err != nil {
 		return "", fmt.Errorf("sasso: compile call: %w", err)
 	}
@@ -454,16 +465,7 @@ func CompileWithSourceMap(scss string, opts ...Option) (Result, error) {
 	}
 	defer e.freeOne(ctx, scratch, 8)
 
-	res, err := e.compile2.Call(ctx,
-		uint64(inPtr), uint64(inLen),
-		compressedFlag(o), // compressed
-		0,                 // syntax: 0 = SCSS
-		0,                 // use_importer: 0 = disabled
-		0, 0,              // url_ptr, url_len: none
-		1, // want_map: 1 (framed result: [cssLen u32][css][map])
-		1, // include_sources: 1 (embed sourcesContent)
-		1, // charset: dart-sass default
-		uint64(scratch), uint64(scratch+4))
+	res, err := e.callCompile(ctx, inPtr, inLen, scratch, o, true)
 	if err != nil {
 		return Result{}, fmt.Errorf("sasso: compile (source map) call: %w", err)
 	}

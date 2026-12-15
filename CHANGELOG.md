@@ -4,6 +4,18 @@ All notable changes to sasso-go are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-15
+
+### Changed
+
+- Embed the speed build of [sasso 0.23.2](https://www.npmjs.com/package/sasso/v/0.23.2)
+  in place of 0.6.3. The Go API is unchanged. The compiler now rejects
+  additional argument errors and invalid extensions across media queries.
+  See the [compiler changelog](https://github.com/momiji-rs/sasso/blob/v0.23.2/CHANGELOG.md)
+  for changes to CSS output and diagnostics.
+- Both compile paths use the 14-argument `sasso_compile2` interface with
+  Unicode diagnostics enabled. Source maps still embed the source text.
+
 ## [0.1.2] - 2026-06-25
 
 Refreshes the embedded wasm to **sasso core 0.6.3** (was 0.6.1), adopting the
